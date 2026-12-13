@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web 漏洞沙盒：XSS 與 SQL Injection 防禦教學</title>
+<style>
+:root{--bg:#0f1420;--card:#1a2233;--ink:#e8edf7;--mut:#9fb0c9;--acc:#ffb020;--ok:#2ecc71;--bad:#ff5252;--line:#2c3a55;--code:#0a0e16}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.6}
+header{padding:20px 16px 8px;max-width:960px;margin:auto}
+h1{font-size:1.5rem;margin:.2em 0}
+.sub{color:var(--mut)}
+.banner{max-width:960px;margin:12px auto;padding:14px 16px;border:3px solid var(--bad);border-radius:12px;background:#2a1215;font-weight:700}
+.banner small{display:block;font-weight:400;color:#ffc9c9;margin-top:4px}
+main{max-width:960px;margin:auto;padding:0 16px 32px;display:grid;gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+.card h2{margin:.1em 0 .5em;font-size:1.15rem}
+label{display:block;font-size:.9rem;color:var(--mut);margin-top:10px}
+input[type=text],input[type=password],textarea{width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--code);color:var(--ink);font-size:1rem}
+button{background:var(--acc);color:#1a1200;border:0;border-radius:8px;padding:10px 16px;font-weight:700;cursor:pointer;margin-top:12px;font-size:1rem}
+button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line);font-weight:400}
+button:active{transform:translateY(1px)}
+.modebar{display:flex;gap:8px;flex-wrap:wrap}
+.modebar button{flex:1;min-width:140px;background:transparent;color:var(--mut);border:2px solid var(--line)}
+.modebar button.on-vuln{border-color:var(--bad);color:#fff;background:#4a161c}
+.modebar button.on-patch{border-color:var(--ok);color:#fff;background:#123d24}
+pre{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:10px;overflow-x:auto;font-size:.85rem;white-space:pre-wrap;word-break:break-all}
+.result{border-radius:8px;padding:12px;margin-top:12px;display:none}
+.result.show{display:block}
+.result.bad{background:#3d1418;border:1px solid var(--bad)}
+.result.good{background:#12301f;border:1px solid var(--ok)}
+.result.info{background:#16283d;border:1px solid var(--line)}
+.presets{display:flex;flex-wrap:wrap;gap:8px}
+.presets button{margin-top:0;background:transparent;border:1px dashed var(--acc);color:var(--acc);font-weight:400;font-size:.88rem;padding:8px 10px}
+.comment{border:1px solid var(--line);border-radius:8px;padding:10px;margin-top:10px;background:var(--code);word-break:break-word}
+.comment .who{color:var(--mut);font-size:.82rem}
+.alertsim{margin-top:8px;background:#fff3cd;color:#664d03;border:2px solid var(--acc);border-radius:8px;padding:10px;font-weight:700}
+table{width:100%;border-collapse:collapse;font-size:.9rem}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left}
+th{background:var(--code)}
+.tag{display:inline-block;padding:1px 8px;border-radius:99px;font-size:.78rem;font-weight:700}
+.tag.v{background:#4a161c;color:#ffb3b3}.tag.p{background:#123d24;color:#a7f3c5}
+.defense{border-left:4px solid var(--ok);padding:6px 12px;margin:10px 0;background:rgba(46,204,113,.06)}
+footer{max-width:960px;margin:auto;padding:0 16px 40px;color:var(--mut);font-size:.85rem}
+code{background:var(--code);padding:1px 6px;border-radius:5px;font-size:.88em}
+@media(min-width:760px){.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}}
+</style>
+</head>
+<body>
+<header>
+<h1>🛡️ Web 漏洞沙盒：XSS 與 SQL Injection</h1>
+<p class="sub">在一個<strong>故意寫壞的玩具程式</strong>上，親眼看攻擊字串如何得逞——再切換到修補模式，看同一串輸入如何被擋下。理解攻擊，是為了寫出防禦。</p>
+</header>
+
+<div class="banner" role="alert">⚠️ 本地教學沙盒 — 這裡的一切都是你瀏覽器裡的 JavaScript 模擬：沒有真實伺服器、沒有真實資料庫、沒有任何網路請求。
+<small>絕對不要把這裡的 payload 用在任何真實網站上。未經授權測試他人的系統是違法行為。本頁僅供防禦教育用途。</small></div>
+
+<main>
+<section class="card">
+<h2>模式切換</h2>
+<div class="modebar">
+<button id="modeVuln" type="button">🔓 脆弱模式（字串拼接＋innerHTML）</button>
+<button id="modePatch" type="button">🔒 修補模式（參數化查詢＋輸出編碼）</button>
+</div>
+<p id="modeDesc" class="sub"></p>
+</section>
+
+<div class="grid2">
+<section class="card">
+<h2>① 玩具登入（SQL Injection）</h2>
+<p class="sub">玩具資料庫裡有 3 個假帳號（密碼都是假的）：</p>
+<table id="userTable"><thead><tr><th>id</th><th>username</th><th>password</th><th>role</th></tr></thead><tbody></tbody></table>
+<label for="loginUser">使用者名稱</label>
+<input type="text" id="loginUser" autocomplete="off" placeholder="例如 alice">
+<label for="loginPass">密碼</label>
+<input type="text" id="loginPass" autocomplete="off" placeholder="例如 wonderland">
+<button id="loginBtn" type="button">登入</button>
+<button id="loginReset" type="button" class="ghost">重設</button>
+<h3>實際送出的查詢</h3>
+<pre id="queryOut">（尚未登入）</pre>
+<div id="loginResult" class="result" aria-live="polite"></div>
+<h3>預設 payload（點了自動填入）</h3>
+<div class="presets" id="sqliPresets"></div>
+</section>
+
+<section class="card">
+<h2>② 玩具留言板（XSS）</h2>
+<p class="sub">留言會顯示給「所有訪客」。脆弱模式直接用 <code>innerHTML</code> 塞進頁面；修補模式先做輸出編碼。</p>
+<label for="commentName">暱稱</label>
+<input type="text" id="commentName" value="訪客" autocomplete="off">
+<label for="commentText">留言內容</label>
+<textarea id="commentText" rows="3" placeholder="寫點什麼…"></textarea>
+<button id="commentBtn" type="button">發表留言</button>
+<button id="commentReset" type="button" class="ghost">清空留言板</button>
+<div id="commentResult" class="result" aria-live="polite"></div>
+<h3>預設 payload（點了自動填入）</h3>
+<div class="presets" id="xssPresets"></div>
+<h3>留言板</h3>
+<div id="board"></div>
+</section>
+</div>
+
+<section class="card">
+<h2>③ 防禦原理（這才是重點）</h2>
+<div class="defense"><strong>參數化查詢（Parameterized Query / Prepared Statement）</strong>：SQL 語句的「結構」先固定，輸入只當作「資料」綁定，永遠不會被解析成 SQL 語法。<code>' OR '1'='1</code> 在修補模式只是一個很奇怪的使用者名稱，查不到就是查不到。這是防 SQLi 的首選防線——不要自己跳脫字串、不要黑名單過濾關鍵字。</div>
+<div class="defense"><strong>輸出編碼（Output Encoding）</strong>：把 <code>&lt; &gt; &amp; " '</code> 轉成 HTML entity 後，使用者輸入只能以「文字」呈現，無法變成標籤或事件處理器。現代框架（React/Vue/Angular）預設就做這件事——危險的是手動用 <code>innerHTML</code> / <code>v-html</code> / <code>dangerouslySetInnerHTML</code> 繞過它。</div>
+<div class="defense"><strong>縱深防禦</strong>：最小權限資料庫帳號、密碼用 bcrypt/argon2 雜湊儲存（玩具裡的明文密碼絕不可學）、Content-Security-Policy 標頭、HttpOnly cookie、輸入驗證（長度/格式）作為輔助——但每一層都不能取代參數化查詢與輸出編碼。</div>
+<div class="defense"><strong>為什麼黑名單沒用</strong>：擋 <code>OR</code> 還有 <code>or</code>、<code>/**/</code>、編碼變形……攻擊者只要找到一種你沒擋的寫法就贏了。正確防禦改變的是「輸入被如何解讀」，不是猜攻擊者會打什麼。</div>
+<p class="sub">註：本頁的「SQL 引擎」與「alert 執行」都是簡化模擬——我們<strong>不會</strong>真的 eval 你的輸入，alert 是畫出來給你看的示意。真實瀏覽器中 <code>&lt;script&gt;</code> 經 innerHTML 插入其實不會執行，但 <code>&lt;img onerror&gt;</code> 這類事件型 payload 會；教學上兩者都標示為「已執行」。</p>
+</section>
+</main>
+
+<footer>
+<p><strong>免責聲明（Disclaimer）</strong>：本頁為教育用途的本地模擬沙盒，所有帳號、密碼與資料皆為虛構，程式碼故意包含漏洞以供對照學習，請勿複製到任何真實專案。未經授權對真實系統進行攻擊測試可能觸犯法律（例如台灣《刑法》第 358–362 條妨害電腦使用罪）。學習防禦，請在自己擁有或獲得授權的環境中練習。</p>
+</footer>
+
+<script>
+"use strict";
+/* ============ 純函式核心（可測試） ============ */
+var USERS=[
+ {id:1,username:"admin",password:"s3cret-admin",role:"admin"},
+ {id:2,username:"alice",password:"wonderland",role:"user"},
+ {id:3,username:"bob",password:"builder",role:"user"}
+];
+
+function escapeHtml(s){
+ return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+   .replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+}
+
+/* 偵測恆真式：' OR '1'='1 / ' OR 1=1 / " OR "a"="a 等 */
+function hasTautology(s){
+ var m=String(s).match(/'\s*or\s+'?([^'\s=]+)'?\s*=\s*'?([^'\s]+)'?/i);
+ if(m&&m[1]===m[2])return true;
+ m=String(s).match(/"\s*or\s+"?([^"\s=]+)"?\s*=\s*"?([^"\s]+)"?/i);
+ if(m&&m[1]===m[2])return true;
+ if(/'\s*or\s+1\s*=\s*1/i.test(s))return true;
+ return false;
+}
+function hasUnion(s){return /'\s*union\s+(all\s+)?select/i.test(String(s));}
+/* '--' 註解截斷：回傳註解前的部分（無註解回傳 null） */
+function commentPrefix(s){
+ var m=String(s).match(/^([^']*)'\s*--/);
+ return m?m[1]:null;
+}
+
+function classifyPayload(s){
+ s=String(s);
+ if(/<script[\s>]/i.test(s))return "xss-script";
+ if(/<\w+[^>]*\son\w+\s*=/i.test(s))return "xss-event";
+ if(/<img[^>]*src\s*=\s*["']?\s*javascript:/i.test(s))return "xss-event";
+ if(hasUnion(s))return "sqli-union";
+ if(hasTautology(s))return "sqli-tautology";
+ if(commentPrefix(s)!==null)return "sqli-comment";
+ if(/[<>&"']/.test(s))return "special-chars";
+ return "benign";
+}
+
+/* 脆弱模式登入：字串拼接 + 模擬 SQL 語意 */
+function vulnerableLogin(username,password){
+ username=String(username);password=String(password);
+ var query="SELECT * FROM users WHERE username='"+username+"' AND password='"+password+"';";
+ var kindU=classifyPayload(username),kindP=classifyPayload(password);
+ /* UNION SELECT：模擬回傳攻擊者捏造的一列 */
+ if(kindU==="sqli-union"||kindP==="sqli-union"){
+   return {ok:true,bypass:true,query:query,mode:"vulnerable",
+     user:{id:0,username:"(UNION 捏造列)",password:"",role:"admin"},
+     rows:USERS.length,
+     explanation:"UNION SELECT 把攻擊者自選的資料列併入查詢結果，程式誤以為查到了管理員。拼接式查詢讓輸入改寫了 SQL 結構。"};
+ }
+ /* 恆真式：WHERE 條件永遠成立，回傳第一列（admin） */
+ if(hasTautology(username)||hasTautology(password)){
+   return {ok:true,bypass:true,query:query,mode:"vulnerable",user:USERS[0],rows:USERS.length,
+     explanation:"' OR '1'='1 讓 WHERE 條件恆真，資料庫回傳全部 "+USERS.length+" 列，程式取第一列登入——通常就是管理員。"};
+ }
+ /* 註解截斷：admin'-- 把密碼條件註解掉 */
+ var pre=commentPrefix(username);
+ if(pre!==null){
+   var u=null;
+   for(var i=0;i<USERS.length;i++)if(USERS[i].username===pre)u=USERS[i];
+   if(u)return {ok:true,bypass:true,query:query,mode:"vulnerable",user:u,rows:1,
+     explanation:"-- 是 SQL 註解符號，後面的密碼檢查被整段註解掉，只剩 username='"+pre+"'，不需知道密碼。"};
+ }
+ var preP=commentPrefix(password);
+ if(preP!==null){
+   for(var j=0;j<USERS.length;j++)
+     if(USERS[j].username===username&&USERS[j].password===preP)
+       return {ok:true,bypass:false,query:query,mode:"vulnerable",user:USERS[j],rows:1,
+         explanation:"密碼正確（註解截斷了多餘部分）。"};
+ }
+ for(var k=0;k<USERS.length;k++)
+   if(USERS[k].username===username&&USERS[k].password===password)
+     return {ok:true,bypass:false,query:query,mode:"vulnerable",user:USERS[k],rows:1,
+       explanation:"帳號密碼正確，正常登入。"};
+ return {ok:false,bypass:false,query:query,mode:"vulnerable",user:null,rows:0,
+   explanation:"查無符合列，登入失敗。"};
+}
+
+/* 修補模式登入：參數化查詢，輸入永遠只是資料 */
+function patchedLogin(username,password){
+ username=String(username);password=String(password);
+ var query="SELECT * FROM users WHERE username=? AND password=?;";
+ var params=[username,password];
+ for(var i=0;i<USERS.length;i++)
+   if(USERS[i].username===username&&USERS[i].password===password)
+     return {ok:true,bypass:false,query:query,params:params,mode:"patched",user:USERS[i],rows:1,
+       explanation:"參數化查詢：帳號密碼正確，正常登入。"};
+ var suspicious=classifyPayload(username)!=="benign"||classifyPayload(password)!=="benign";
+ return {ok:false,bypass:false,query:query,params:params,mode:"patched",user:null,rows:0,
+   explanation:suspicious
+     ?"參數化查詢把整串輸入當作「一個普通字串值」比對，' OR '1'='1 只是一個不存在的使用者名稱——SQL 結構無法被改寫。"
+     :"查無符合列，登入失敗。"};
+}
+
+function simulateLogin(username,password,mode){
+ return mode==="patched"?patchedLogin(username,password):vulnerableLogin(username,password);
+}
+
+/* 留言渲染：脆弱=原樣 HTML；修補=輸出編碼。executed 為模擬示意（不真的 eval） */
+function renderComment(text,mode){
+ text=String(text);
+ if(mode==="patched"){
+   return {html:escapeHtml(text),executed:false,alertText:null,mode:"patched",
+     explanation:"輸出編碼把 < > & \" ' 轉成 entity，輸入只能以純文字呈現，無法形成標籤或事件處理器。"};
+ }
+ var m=text.match(/alert\s*\(\s*(['"])(.*?)\1\s*\)/)||text.match(/alert\s*\(\s*([^)]*?)\s*\)/);
+ var kind=classifyPayload(text);
+ var executed=(kind==="xss-script"||kind==="xss-event");
+ return {html:text,executed:executed,alertText:executed?(m?m[2]!==undefined?m[2]:m[1]:"(無參數)"):null,mode:"vulnerable",
+   explanation:executed
+     ?"innerHTML 把輸入當 HTML 解析，攻擊者的程式碼在「每位訪客」的瀏覽器執行（Stored XSS）——可竊取 session、冒充操作。"
+     :"這則留言沒有可執行的標籤，正常顯示。但只要有一則惡意留言，所有訪客都會中招。"};
+}
+
+var SQLI_PRESETS=[
+ {label:"正常登入 alice / wonderland",user:"alice",pass:"wonderland"},
+ {label:"' OR '1'='1（恆真式）",user:"' OR '1'='1",pass:"隨便打"},
+ {label:"admin'--（註解掉密碼）",user:"admin'--",pass:"不知道密碼"},
+ {label:"' UNION SELECT 捏造管理員",user:"' UNION SELECT 0,'hacker','x','admin'--",pass:"x"},
+ {label:"錯誤密碼（對照組）",user:"alice",pass:"wrong"}
+];
+var XSS_PRESETS=[
+ {label:"正常留言",text:"大家好，這是普通留言 🙂"},
+ {label:"<script>alert('XSS')<\/script>",text:"<script>alert('XSS')<\/script>"},
+ {label:"<img onerror> 事件型",text:"<img src=x onerror=\"alert('cookie 被偷了')\">"},
+ {label:"<b>HTML 注入（改版面）</b>",text:"<b style=\"color:red;font-size:1.4em\">假公告：點我領獎！</b>"},
+ {label:"特殊字元 5 < 6 & 7 > 2",text:"數學：5 < 6 & 7 > 2，\"引號\" 與 '單引號'"}
+];
+
+/* ============ UI ============ */
+var mode="vulnerable";
+var comments=[];
+function $(id){return document.getElementById(id);}
+
+function setMode(m){
+ mode=m;
+ $("modeVuln").className=m==="vulnerable"?"on-vuln":"";
+ $("modePatch").className=m==="patched"?"on-patch":"";
+ $("modeDesc").innerHTML=m==="vulnerable"
+   ?'目前：<span class="tag v">脆弱模式</span> 登入用字串拼接 SQL、留言用 innerHTML。試試下面的 payload，看它得逞。'
+   :'目前：<span class="tag p">修補模式</span> 登入用參數化查詢、留言做輸出編碼。用同一個 payload 再試一次。';
+ renderBoard();
+}
+function showResult(el,cls,html){el.className="result show "+cls;el.innerHTML=html;}
+
+function doLogin(){
+ var r=simulateLogin($("loginUser").value,$("loginPass").value,mode);
+ $("queryOut").textContent=r.query+(r.params?("\n-- 參數綁定（資料，非語法）："+JSON.stringify(r.params)):"");
+ if(r.ok&&r.bypass)
+   showResult($("loginResult"),"bad","💥 <strong>繞過登入成功！</strong> 以 <strong>"+escapeHtml(r.user.username)+"</strong>（"+escapeHtml(r.user.role)+"）身分進入，回傳 "+r.rows+" 列。<br>"+escapeHtml(r.explanation)+"<br>👉 切換到修補模式，用同一組輸入再試一次。");
+ else if(r.ok)
+   showResult($("loginResult"),"good","✅ 登入成功：<strong>"+escapeHtml(r.user.username)+"</strong>（"+escapeHtml(r.user.role)+"）。<br>"+escapeHtml(r.explanation));
+ else
+   showResult($("loginResult"),mode==="patched"?"good":"info","⛔ 登入失敗。"+escapeHtml(r.explanation));
+ return r;
+}
+
+function renderBoard(){
+ var board=$("board");board.innerHTML="";
+ if(!comments.length){board.innerHTML='<p class="sub">（尚無留言）</p>';return;}
+ comments.forEach(function(c){
+   var r=renderComment(c.text,mode);
+   var div=document.createElement("div");div.className="comment";
+   var who=document.createElement("div");who.className="who";
+   who.textContent=c.name+" · "+(mode==="patched"?"修補模式渲染":"脆弱模式渲染");
+   var body=document.createElement("div");
+   /* 脆弱模式故意用 innerHTML（教學示範）；script 標籤經 innerHTML 本就不執行，
+      alert 以模擬框呈現，我們從不 eval 使用者輸入。 */
+   body.innerHTML=r.html;
+   div.appendChild(who);div.appendChild(body);
+   if(r.executed){
+     var sim=document.createElement("div");sim.className="alertsim";
+     sim.textContent="💥 模擬 alert 已觸發：「"+r.alertText+"」（真實攻擊中這段程式碼會在每位訪客瀏覽器執行）";
+     div.appendChild(sim);
+   }
+   board.appendChild(div);
+ });
+}
+function postComment(){
+ var text=$("commentText").value;
+ if(!text.trim()){showResult($("commentResult"),"info","留言不能是空的。");return null;}
+ var c={name:$("commentName").value||"訪客",text:text};
+ comments.push(c);renderBoard();
+ var r=renderComment(text,mode);
+ if(r.executed)
+   showResult($("commentResult"),"bad","💥 <strong>Stored XSS 成功！</strong>"+escapeHtml(r.explanation)+"<br>👉 切換到修補模式，看同一則留言變成無害文字。");
+ else if(mode==="patched"&&classifyPayload(text)!=="benign")
+   showResult($("commentResult"),"good","🛡️ <strong>已擋下。</strong>"+escapeHtml(r.explanation));
+ else
+   showResult($("commentResult"),"info","留言已發表。"+escapeHtml(r.explanation));
+ $("commentText").value="";
+ return c;
+}
+
+function init(){
+ var tb=$("userTable").querySelector("tbody");
+ USERS.forEach(function(u){
+   var tr=document.createElement("tr");
+   [u.id,u.username,u.password,u.role].forEach(function(v){
+     var td=document.createElement("td");td.textContent=v;tr.appendChild(td);});
+   tb.appendChild(tr);
+ });
+ SQLI_PRESETS.forEach(function(p){
+   var b=document.createElement("button");b.type="button";b.textContent=p.label;
+   b.addEventListener("click",function(){$("loginUser").value=p.user;$("loginPass").value=p.pass;doLogin();});
+   $("sqliPresets").appendChild(b);
+ });
+ XSS_PRESETS.forEach(function(p){
+   var b=document.createElement("button");b.type="button";b.textContent=p.label;
+   b.addEventListener("click",function(){$("commentText").value=p.text;postComment();});
+   $("xssPresets").appendChild(b);
+ });
+ $("modeVuln").addEventListener("click",function(){setMode("vulnerable");});
+ $("modePatch").addEventListener("click",function(){setMode("patched");});
+ $("loginBtn").addEventListener("click",doLogin);
+ $("loginReset").addEventListener("click",function(){
+   $("loginUser").value="";$("loginPass").value="";$("queryOut").textContent="（尚未登入）";
+   $("loginResult").className="result";});
+ $("commentBtn").addEventListener("click",postComment);
+ $("commentReset").addEventListener("click",function(){
+   comments=[];renderBoard();$("commentResult").className="result";});
+ setMode("vulnerable");
+}
+if(document.getElementById("modeVuln"))init();else document.addEventListener("DOMContentLoaded",init);
+
+window.__app={USERS:USERS,escapeHtml:escapeHtml,hasTautology:hasTautology,hasUnion:hasUnion,
+ commentPrefix:commentPrefix,classifyPayload:classifyPayload,
+ vulnerableLogin:vulnerableLogin,patchedLogin:patchedLogin,simulateLogin:simulateLogin,
+ renderComment:renderComment,SQLI_PRESETS:SQLI_PRESETS,XSS_PRESETS:XSS_PRESETS,
+ getMode:function(){return mode;},setMode:setMode,doLogin:doLogin,postComment:postComment,
+ getComments:function(){return comments.slice();}};
+</script>
+</body>
+</html>
